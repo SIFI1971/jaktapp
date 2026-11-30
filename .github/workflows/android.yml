@@ -1,0 +1,85 @@
+name: Bygg Android-app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Ett bygg om gangen, så signeringsnøkkelen bare lages én gang
+concurrency:
+  group: android-bygg
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      JAKT_PASSORD: ${{ secrets.JAKT_PASSORD }}
+    steps:
+      - name: Sjekk at passordet til signeringsnøkkelen finnes
+        run: |
+          if [ -z "$JAKT_PASSORD" ]; then
+            echo "::error title=Mangler JAKT_PASSORD::Legg inn et langt passord som secret JAKT_PASSORD under Settings → Secrets and variables → Actions, og kjør byggingen på nytt."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Lag signeringsnøkkel (bare første gang)
+        run: |
+          if [ -f android/app/jakt.p12 ]; then
+            echo "Bruker eksisterende signeringsnøkkel."
+            exit 0
+          fi
+          keytool -genkeypair -storetype PKCS12 -keystore android/app/jakt.p12 -alias jakt \
+            -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=Jakt, O=SIFI1971, C=NO" \
+            -storepass:env JAKT_PASSORD -keypass:env JAKT_PASSORD
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add android/app/jakt.p12
+          git commit -m "Signeringsnøkkel for Android-appen (låst med secret JAKT_PASSORD)"
+          git push
+
+      - name: Installer avhengigheter
+        run: npm ci
+
+      - name: Kopier webfilene inn i appen
+        run: npx cap sync android
+
+      - name: Bygg APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../Jakt.apk
+
+      - name: Last opp som byggresultat
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jakt-apk
+          path: Jakt.apk
+
+      - name: Publiser som «Siste versjon» (lett å laste ned fra telefonen)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-siste
+          name: Jakt Android – siste versjon
+          body: |
+            Last ned **Jakt.apk** på Android-telefonen og åpne filen for å installere.
+            Bygg nr. ${{ github.run_number }} fra ${{ github.sha }}.
+          files: Jakt.apk
+          make_latest: true

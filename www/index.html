@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Jakt</title>
+<meta name="theme-color" content="#1d2a1f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Jakt">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Oppstart -->
+<section id="setup" class="setup" hidden>
+  <div class="setup-card">
+    <svg class="setup-logo" viewBox="0 0 64 64" aria-hidden="true"><use href="#ico-logo"/></svg>
+    <h1>Jakt</h1>
+    <p class="muted">Se hverandre på kartet, hold dere innenfor grensen, og del stier.</p>
+    <form id="setupForm" autocomplete="off">
+      <label>Ditt navn
+        <input id="sName" required maxlength="20" placeholder="F.eks. Sigurd">
+      </label>
+      <label>Farge</label>
+      <div class="swatches" id="sColors"></div>
+      <label>Gruppekode
+        <span class="hint">Samme kode på begge telefonene. Den krypterer alt dere deler.</span>
+        <span class="row">
+          <input id="sCode" required minlength="6" maxlength="64" placeholder="minst 6 tegn">
+          <button type="button" class="btn ghost" id="sGen">Lag ny</button>
+        </span>
+      </label>
+      <button class="btn primary big" type="submit">Start jakten</button>
+    </form>
+  </div>
+</section>
+
+<!-- Kart -->
+<div id="map"></div>
+
+<!-- Statuslinje -->
+<header id="status" class="status">
+  <div id="zone" class="zone zone-unknown">
+    <span class="zone-dot"></span>
+    <span id="zoneText">Venter på GPS …</span>
+  </div>
+  <div id="conn" class="conn off" title="Tilkobling">
+    <span class="conn-dot"></span><span id="connText">Frakoblet</span>
+  </div>
+</header>
+
+<!-- Kartknapper -->
+<div class="fabs">
+  <button class="fab" id="btnLayers" aria-label="Kartlag"><svg><use href="#ico-layers"/></svg></button>
+  <button class="fab" id="btnFit" aria-label="Vis hele eiendommen"><svg><use href="#ico-fit"/></svg></button>
+  <button class="fab" id="btnLocate" aria-label="Følg meg"><svg><use href="#ico-locate"/></svg></button>
+</div>
+
+<!-- Tegneverktøy -->
+<div id="drawBar" class="drawbar" hidden>
+  <div id="drawTitle" class="drawtitle">Tegn</div>
+  <div id="drawHelp" class="drawhelp">Trykk på kartet for å sette punkter</div>
+  <div class="drawbtns">
+    <button class="btn ghost" id="dUndo">Angre</button>
+    <button class="btn ghost" id="dHere">+ Min posisjon</button>
+    <button class="btn ghost" id="dCancel">Avbryt</button>
+    <button class="btn primary" id="dDone">Ferdig</button>
+  </div>
+</div>
+
+<!-- Opptak -->
+<div id="recBar" class="drawbar rec" hidden>
+  <div class="drawtitle"><span class="recdot"></span> <span id="recTitle">Tar opp sti</span></div>
+  <div class="drawhelp" id="recInfo">0 punkter · 0 m</div>
+  <div class="drawbtns">
+    <button class="btn ghost" id="rCancel">Forkast</button>
+    <button class="btn primary" id="rDone">Lagre sti</button>
+  </div>
+</div>
+
+<!-- Bunnmeny -->
+<nav class="tabbar" id="tabbar">
+  <button data-panel="team"><svg><use href="#ico-team"/></svg><span>Lag</span></button>
+  <button data-panel="msg"><svg><use href="#ico-msg"/></svg><span>Melding</span></button>
+  <button data-panel="draw"><svg><use href="#ico-pen"/></svg><span>Tegn</span></button>
+  <button data-panel="list"><svg><use href="#ico-list"/></svg><span>Stier</span></button>
+  <button data-panel="settings"><svg><use href="#ico-gear"/></svg><span>Mer</span></button>
+</nav>
+
+<!-- Paneler -->
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-handle"></div>
+  <button class="sheet-close" id="sheetClose" aria-label="Lukk">×</button>
+
+  <div class="panel" data-panel="team">
+    <h2>Laget</h2>
+    <ul id="teamList" class="list"></ul>
+  </div>
+
+  <div class="panel" data-panel="msg">
+    <h2>Send rask melding</h2>
+    <p class="muted small">Meldingen sendes med posisjonen din og vises på kartet hos de andre.</p>
+    <div class="msggrid" id="msgGrid"></div>
+    <h3>Siste meldinger</h3>
+    <ul id="msgLog" class="list compact"></ul>
+  </div>
+
+  <div class="panel" data-panel="draw">
+    <h2>Tegn på kartet</h2>
+    <div class="drawgrid">
+      <button class="tile" data-draw="boundary"><span class="sw sw-boundary"></span><b>Eiendomsgrense</b><small>Sett hjørnepunkter</small></button>
+      <button class="tile" data-draw="hjort"><span class="sw sw-hjort"></span><b>Hjortesti</b><small>Der hjorten trekker</small></button>
+      <button class="tile" data-draw="jakt"><span class="sw sw-jakt"></span><b>Jaktsti</b><small>Ruten dere går</small></button>
+      <button class="tile" data-draw="post"><span class="sw sw-post"></span><b>Post / tårn</b><small>Ett punkt</small></button>
+    </div>
+    <h3>Ta opp mens du går</h3>
+    <div class="row wrap">
+      <button class="btn" data-rec="jakt">Ta opp jaktsti</button>
+      <button class="btn" data-rec="hjort">Ta opp hjortesti</button>
+      <button class="btn" data-rec="boundary">Gå grensen</button>
+    </div>
+    <h3>Importer</h3>
+    <p class="muted small">GeoJSON, KML eller GPX – f.eks. eiendomsgrense fra Norgeskart/Kartverket (Se eiendom) eller en sti fra en GPS.</p>
+    <label class="btn file">Velg fil<input type="file" id="importFile" accept=".geojson,.json,.kml,.gpx,application/json,application/vnd.google-earth.kml+xml,application/gpx+xml"></label>
+  </div>
+
+  <div class="panel" data-panel="list">
+    <h2>Grense, stier og poster</h2>
+    <ul id="featList" class="list"></ul>
+  </div>
+
+  <div class="panel" data-panel="settings">
+    <h2>Innstillinger</h2>
+    <form id="setForm" class="stack-form" autocomplete="off">
+      <label>Navn <input id="cName" maxlength="20"></label>
+      <label>Farge</label>
+      <div class="swatches" id="cColors"></div>
+      <label>Varsle når jeg er nærmere grensen enn
+        <span class="row"><input id="cWarn" type="number" min="0" max="500" step="10"> <span>meter</span></span>
+      </label>
+      <label class="check"><input type="checkbox" id="cSound"> Lyd ved varsel</label>
+      <label class="check"><input type="checkbox" id="cVibrate"> Vibrasjon ved varsel</label>
+      <label class="check web-only"><input type="checkbox" id="cWake"> Hold skjermen på</label>
+      <label class="check native-only"><input type="checkbox" id="cTrack"> Spor posisjon (også med skjermen av)</label>
+      <button class="btn primary" type="submit">Lagre</button>
+    </form>
+
+    <h3>Gruppe</h3>
+    <p class="muted small">Gruppekode: <code id="cCodeShow"></code></p>
+    <div class="row wrap">
+      <button class="btn" id="cInvite">Kopier invitasjonslenke</button>
+      <button class="btn ghost" id="cLeave">Bytt gruppe</button>
+    </div>
+
+    <h3>Kart uten dekning</h3>
+    <p class="muted small">Lagre kartet for eiendommen på telefonen før dere drar ut.</p>
+    <button class="btn" id="cOffline">Last ned kart for eiendommen</button>
+    <div id="offProg" class="progress" hidden><div></div></div>
+    <p id="offText" class="muted small"></p>
+
+    <h3>Sikkerhetskopi</h3>
+    <div class="row wrap">
+      <button class="btn" id="cExport">Kopier som GeoJSON</button>
+    </div>
+
+    <details class="adv">
+      <summary>Avansert</summary>
+      <label>MQTT-server (WebSocket)
+        <input id="cBroker" placeholder="wss://broker.hivemq.com:8884/mqtt">
+      </label>
+      <p class="muted small">Tom = standard offentlig server. Data er kryptert med gruppekoden før den sendes. Kan byttes til egen Mosquitto med WebSockets.</p>
+      <button class="btn ghost" id="cBrokerSave">Bruk server</button>
+    </details>
+    <p class="muted small ver">Jakt v1.1</p>
+  </div>
+</div>
+
+<!-- Kartlag-meny -->
+<div id="layerMenu" class="layermenu" hidden>
+  <button data-layer="topo">Topografisk</button>
+  <button data-layer="grey">Gråtone</button>
+  <button data-layer="sat">Flyfoto</button>
+</div>
+
+<!-- Varselbanner -->
+<div id="alarm" class="alarm" hidden>
+  <b id="alarmTitle">Utenfor grensen!</b>
+  <span id="alarmText"></span>
+  <button class="btn" id="alarmOk">OK</button>
+</div>
+
+<!-- Toasts og dialog -->
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="modal" class="modal" hidden>
+  <div class="modal-card">
+    <h2 id="mTitle"></h2>
+    <div id="mBody"></div>
+    <div class="modal-btns" id="mBtns"></div>
+  </div>
+</div>
+
+<!-- Ikoner -->
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="ico-logo" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#1d2a1f"/><path d="M14 44 L26 26 L33 36 L39 28 L50 44 Z" fill="#4c6b47"/><circle cx="32" cy="32" r="13" fill="none" stroke="#ff7a1a" stroke-width="3"/><path d="M32 12v12M32 40v12M12 32h12M40 32h12" stroke="#ff7a1a" stroke-width="3" stroke-linecap="round"/></symbol>
+  <symbol id="ico-layers" viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5-10-5zm-10 9 10 5 10-5M2 16l10 5 10-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="ico-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M8 15l3-5 2 3 1.5-2 2 4z" fill="currentColor"/></symbol>
+  <symbol id="ico-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="ico-team" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="17" cy="9" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M17 14c2.4 0 4 1.4 4.5 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="ico-msg" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="ico-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="ico-list" viewBox="0 0 24 24"><path d="M3 7c4-4 6 4 10 0s6 4 8 2M3 13c4-4 6 4 10 0s6 4 8 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="6" cy="19" r="1.6" fill="currentColor"/><path d="M10 19h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="ico-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+</svg>
+
+<script src="lib/capacitor.js"></script>
+<script src="lib/leaflet.js"></script>
+<script src="lib/mqtt.min.js"></script>
+<script src="geo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

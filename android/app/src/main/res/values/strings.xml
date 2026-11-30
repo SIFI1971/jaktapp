@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Jakt</string>
+    <string name="title_activity_main">Jakt</string>
+    <string name="package_name">no.sifi.jakt</string>
+    <string name="custom_url_scheme">no.sifi.jakt</string>
+    <string name="capacitor_background_geolocation_notification_channel_name">Sporing under jakt</string>
+    <string name="capacitor_background_geolocation_notification_color">#ff7a1a</string>
+</resources>

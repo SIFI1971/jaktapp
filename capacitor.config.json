@@ -1,0 +1,10 @@
+{
+  "appId": "no.sifi.jakt",
+  "appName": "Jakt",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "android": { "useLegacyBridge": true },
+  "plugins": {
+    "LocalNotifications": { "iconColor": "#ff7a1a" }
+  }
+}
