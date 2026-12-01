@@ -1,5 +1,8 @@
 apply plugin: 'com.android.application'
 
+// Byggnummeret fra GitHub Actions gir stigende versjonsnummer, så Android godtar oppdateringen
+def byggNr = (System.getenv("GITHUB_RUN_NUMBER") ?: "1") as Integer
+
 android {
     namespace = "no.sifi.jakt"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +10,8 @@ android {
         applicationId "no.sifi.jakt"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
-        versionName "1.1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        versionCode byggNr
+        versionName "1.1.${byggNr}"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
