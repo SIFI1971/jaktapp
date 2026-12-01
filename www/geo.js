@@ -71,14 +71,69 @@
     return best;
   }
 
-  /* Status mot grense(r). boundaries = [ring,...]. Innenfor = inne i minst én ring.
-     Returnerer {state:'none'|'inside'|'near'|'outside', edge: meter til nærmeste grense} */
-  function zone(p, boundaries, warnM) {
-    if (!boundaries || !boundaries.length) return { state: 'none', edge: null };
-    const inside = boundaries.some(r => inRing(p, r));
-    const edge = Math.min(...boundaries.map(r => distToRingEdge(p, r)));
-    if (!inside) return { state: 'outside', edge };
+  /* Teiger med enklaver: part = {outer: ring, holes: [ring,...]}. En ren ring (gammelt format) godtas også. */
+  const asPart = p => Array.isArray(p) ? { outer: p, holes: [] } : p;
+  function allRings(parts) {
+    const out = [];
+    (parts || []).forEach(p => { p = asPart(p); out.push(p.outer); (p.holes || []).forEach(h => out.push(h)); });
+    return out;
+  }
+  const inPart = (p, part) => inRing(p, part.outer) && !(part.holes || []).some(h => inRing(p, h));
+
+  /* Status mot grense(r). parts = [part,...]. Innenfor = inne i minst én teig og ikke i en enklave.
+     Returnerer {state:'none'|'inside'|'near'|'outside', edge: meter til nærmeste grense, enclave: true hvis i en enklave} */
+  function zone(p, parts, warnM) {
+    if (!parts || !parts.length) return { state: 'none', edge: null };
+    parts = parts.map(asPart);
+    const inside = parts.some(pt => inPart(p, pt));
+    const edge = Math.min(...allRings(parts).map(r => distToRingEdge(p, r)));
+    if (!inside) return { state: 'outside', edge, enclave: parts.some(pt => inRing(p, pt.outer)) };
     return { state: edge <= warnM ? 'near' : 'inside', edge };
+  }
+
+  /* Douglas–Peucker for lukket ring [[lat,lng],...] (uten gjentatt sluttpunkt). tol i meter. */
+  function simplifyRing(ring, tol) {
+    if (ring.length <= 4 || !(tol > 0)) return ring.slice();
+    const k = Math.cos(rad(ring[0][0])) * R * Math.PI / 180, m = R * Math.PI / 180;
+    const P = ring.map(c => [c[1] * k, c[0] * m]), n = P.length, keep = new Uint8Array(n);
+    const segD = (q, a, b) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+      let t = L ? ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L : 0; t = Math.max(0, Math.min(1, t));
+      return Math.hypot(a[0] + t * dx - q[0], a[1] + t * dy - q[1]);
+    };
+    // Del ringen ved punktet lengst fra startpunktet, og forenkle hver halvdel
+    let far = 1, fd = -1;
+    for (let i = 1; i < n; i++) { const d = Math.hypot(P[i][0] - P[0][0], P[i][1] - P[0][1]); if (d > fd) { fd = d; far = i; } }
+    keep[0] = keep[far] = 1;
+    const at = i => P[i % n], stack = [[0, far], [far, n]];
+    while (stack.length) {
+      const [a, b] = stack.pop(); let md = 0, mi = -1;
+      for (let i = a + 1; i < b; i++) { const d = segD(at(i), at(a), at(b)); if (d > md) { md = d; mi = i; } }
+      if (md > tol) { keep[mi % n] = 1; stack.push([a, mi], [mi, b]); }
+    }
+    const out = ring.filter((_, i) => keep[i]);
+    return out.length >= 3 ? out : ring.slice();
+  }
+  const r6 = v => Math.round(v * 1e6) / 1e6;
+
+  /* Svar fra Kartverkets Eiendom-API (geokoding med omrade=true) → teiger.
+     Forenkles etter hvor nøyaktig Kartverket sier grensen er, så dataene blir små nok til å deles. */
+  const TOL = { 'Grønt': 0.5, 'Gult': 1, 'Rødt': 3 };
+  function partsFromKartverket(fc) {
+    const out = [];
+    const ring = (c, tol) => simplifyRing(closeless(c.map(x => [x[1], x[0]])), tol).map(x => [r6(x[0]), r6(x[1])]);
+    ((fc && fc.features) || []).forEach(f => {
+      const g = f.geometry || {}, pr = f.properties || {};
+      const acc = pr['nøyaktighetsklasseteig'] || '', tol = TOL[acc] || 1;
+      const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+      polys.forEach(pc => {
+        const outer = ring(pc[0], tol);
+        if (outer.length < 3) return;
+        out.push({ outer, holes: pc.slice(1).map(h => ring(h, tol)).filter(h => h.length >= 3),
+          sameie: !!pr.uregistrertjordsameie, label: pr.matrikkelnummertekst || '', acc });
+      });
+    });
+    return out;
   }
 
   function lineLength(pts) {
@@ -111,22 +166,28 @@
     return r;
   }
 
+  // polys = [{outer, holes, sameie, label}] tar vare på enklaver; boundaries = bare yttergrensene (som før)
   function fromGeoJSON(obj) {
-    const out = { boundaries: [], lines: [], points: [] };
+    const out = { boundaries: [], polys: [], lines: [], points: [] };
     const ll = c => [c[1], c[0]];
-    function geom(g, name) {
+    const poly = (pc, pr) => {
+      const outer = closeless(pc[0].map(ll));
+      out.boundaries.push(outer);
+      out.polys.push({ outer, holes: pc.slice(1).map(h => closeless(h.map(ll))), sameie: /sameie/i.test(pr.eierform || '') || pr.sameie === true, label: pr.matrikkel || pr.matrikkelnummertekst || '' });
+    };
+    function geom(g, name, pr) {
       if (!g) return;
       switch (g.type) {
-        case 'Polygon': out.boundaries.push(closeless(g.coordinates[0].map(ll))); break;
-        case 'MultiPolygon': g.coordinates.forEach(p => out.boundaries.push(closeless(p[0].map(ll)))); break;
+        case 'Polygon': poly(g.coordinates, pr); break;
+        case 'MultiPolygon': g.coordinates.forEach(p => poly(p, pr)); break;
         case 'LineString': out.lines.push({ name, pts: g.coordinates.map(ll) }); break;
         case 'MultiLineString': g.coordinates.forEach(l => out.lines.push({ name, pts: l.map(ll) })); break;
         case 'Point': out.points.push({ name, lat: g.coordinates[1], lng: g.coordinates[0] }); break;
-        case 'GeometryCollection': g.geometries.forEach(x => geom(x, name)); break;
+        case 'GeometryCollection': g.geometries.forEach(x => geom(x, name, pr)); break;
       }
     }
     const feats = obj.type === 'FeatureCollection' ? obj.features : obj.type === 'Feature' ? [obj] : [{ geometry: obj, properties: {} }];
-    feats.forEach(f => geom(f.geometry, (f.properties && (f.properties.name || f.properties.navn || f.properties.title)) || ''));
+    feats.forEach(f => { const pr = f.properties || {}; geom(f.geometry, pr.name || pr.navn || pr.title || '', pr); });
     return out;
   }
 
@@ -136,12 +197,17 @@
 
   function fromXML(text) {
     const doc = new DOMParser().parseFromString(text, 'application/xml');
-    const out = { boundaries: [], lines: [], points: [] };
+    const out = { boundaries: [], polys: [], lines: [], points: [] };
     const nm = el => { const n = el.querySelector(':scope > name'); return n ? n.textContent.trim() : ''; };
     // KML
     doc.querySelectorAll('Placemark').forEach(pm => {
       const name = nm(pm);
-      pm.querySelectorAll('Polygon outerBoundaryIs coordinates').forEach(c => out.boundaries.push(closeless(parseCoordsKML(c.textContent))));
+      pm.querySelectorAll('Polygon').forEach(pg => {
+        const oc = pg.querySelector('outerBoundaryIs coordinates'); if (!oc) return;
+        const outer = closeless(parseCoordsKML(oc.textContent));
+        out.boundaries.push(outer);
+        out.polys.push({ outer, holes: [...pg.querySelectorAll('innerBoundaryIs coordinates')].map(c => closeless(parseCoordsKML(c.textContent))), sameie: false, label: '' });
+      });
       pm.querySelectorAll('LineString coordinates').forEach(c => out.lines.push({ name, pts: parseCoordsKML(c.textContent) }));
       pm.querySelectorAll('Point coordinates').forEach(c => { const p = parseCoordsKML(c.textContent)[0]; if (p) out.points.push({ name, lat: p[0], lng: p[1] }); });
     });
@@ -166,7 +232,14 @@
   function toGeoJSON(data) {
     const lnglat = p => [p[1], p[0]];
     const f = [];
-    (data.boundaries || []).forEach((r, i) => f.push({ type: 'Feature', properties: { kind: 'grense', name: 'Grense ' + (i + 1) }, geometry: { type: 'Polygon', coordinates: [[...r, r[0]].map(lnglat)] } }));
+    const closed = r => [...r, r[0]].map(lnglat);
+    if (Array.isArray(data.areas)) {
+      data.areas.forEach(a => a.parts.forEach(p => f.push({ type: 'Feature',
+        properties: { kind: 'grense', name: a.name + (p.label ? ' ' + p.label : ''), eiendom: a.name, matrikkel: p.label || '', eierform: p.sameie ? 'uregistrert jordsameie' : 'egen teig' },
+        geometry: { type: 'Polygon', coordinates: [p.outer, ...(p.holes || [])].map(closed) } })));
+    } else {
+      (data.boundaries || []).forEach((r, i) => f.push({ type: 'Feature', properties: { kind: 'grense', name: 'Grense ' + (i + 1) }, geometry: { type: 'Polygon', coordinates: [closed(r)] } }));
+    }
     (data.trails || []).forEach(t => f.push({ type: 'Feature', properties: { kind: t.type === 'hjort' ? 'hjortesti' : 'jaktsti', name: t.name }, geometry: { type: 'LineString', coordinates: t.pts.map(lnglat) } }));
     (data.posts || []).forEach(p => f.push({ type: 'Feature', properties: { kind: 'post', name: p.name }, geometry: { type: 'Point', coordinates: [p.lng, p.lat] } }));
     return { type: 'FeatureCollection', features: f };
@@ -185,6 +258,18 @@
     return out;
   }
 
-  root.Geo = { dist, bearing, compass, fmtDist, inRing, distToSeg, zone, nearestEdgePoint, lineLength, ringArea, fmtArea, parseFile, fromGeoJSON, toGeoJSON, tilesFor };
+  // Kartbiter bare rundt hver teig (med margin i meter), uten dubletter
+  function tilesAround(rings, marginM, zMin, zMax) {
+    const seen = new Set(), out = [];
+    rings.forEach(r => {
+      let s = 90, w = 180, n = -90, e = -180;
+      r.forEach(c => { s = Math.min(s, c[0]); n = Math.max(n, c[0]); w = Math.min(w, c[1]); e = Math.max(e, c[1]); });
+      const dLa = marginM / 111320, dLo = marginM / (111320 * Math.cos(rad((s + n) / 2)));
+      tilesFor([[s - dLa, w - dLo], [n + dLa, e + dLo]], zMin, zMax).forEach(t => { const k = t.join('/'); if (!seen.has(k)) { seen.add(k); out.push(t); } });
+    });
+    return out;
+  }
+
+  root.Geo = { dist, bearing, compass, fmtDist, inRing, distToSeg, zone, allRings, nearestEdgePoint, lineLength, ringArea, fmtArea, simplifyRing, partsFromKartverket, parseFile, fromGeoJSON, toGeoJSON, tilesFor, tilesAround };
   if (typeof module !== 'undefined') module.exports = root.Geo;
 })(typeof window !== 'undefined' ? window : globalThis);

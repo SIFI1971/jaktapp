@@ -124,13 +124,24 @@ label.check input{width:22px;height:22px;accent-color:var(--blaze)}
 .alarm.near{background:#8a6a00}
 
 .toasts{position:fixed;z-index:1600;left:0;right:0;top:calc(64px + var(--sat));display:grid;justify-items:center;gap:8px;pointer-events:none;padding:0 12px}
+#alarm:not([hidden]) ~ .toasts{top:calc(176px + var(--sat))}
 .toast{background:rgba(15,24,16,.96);border:1px solid var(--line);border-left:5px solid var(--blaze);padding:10px 14px;border-radius:12px;max-width:440px;box-shadow:0 4px 16px #0008;animation:up .2s ease-out;pointer-events:auto}
 
 .modal{position:fixed;inset:0;z-index:3000;background:#000a;display:grid;place-items:center;padding:20px}
-.modal-card{background:var(--forest);border-radius:18px;padding:20px;width:100%;max-width:400px;box-shadow:0 10px 40px #000}
+.modal-card{background:var(--forest);border-radius:18px;padding:20px;width:100%;max-width:400px;box-shadow:0 10px 40px #000;max-height:calc(100vh - 40px);overflow:auto}
 .modal-btns{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
 .modal .seg{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .modal .seg button[aria-pressed=true]{background:var(--blaze);color:#1a1205;border-color:var(--blaze)}
+.modal .seg.col{flex-direction:column;align-items:stretch}
+.modal .seg .opt{flex-direction:column;align-items:flex-start;gap:2px;min-height:58px;padding:8px 14px;white-space:normal;text-align:left}
+.modal .seg .opt small{font-weight:400;opacity:.85}
+.modal .seg .opt:disabled{opacity:.45;cursor:not-allowed}
+.modal p{margin:8px 0}
+.row label.grow{flex:1;margin-top:10px}
+.err{color:#ffb1aa;font-weight:600}
+.btn.wide{width:100%;margin-top:12px}
+.tile.wide{width:100%;margin-bottom:10px}
+#zone{cursor:pointer}
 
 .progress{height:10px;border-radius:5px;background:#0f1810;overflow:hidden;margin-top:10px}
 .progress div{height:100%;width:0;background:var(--blaze);transition:width .2s}

@@ -89,7 +89,7 @@
   <button data-panel="team"><svg><use href="#ico-team"/></svg><span>Lag</span></button>
   <button data-panel="msg"><svg><use href="#ico-msg"/></svg><span>Melding</span></button>
   <button data-panel="draw"><svg><use href="#ico-pen"/></svg><span>Tegn</span></button>
-  <button data-panel="list"><svg><use href="#ico-list"/></svg><span>Stier</span></button>
+  <button data-panel="list"><svg><use href="#ico-area"/></svg><span>Område</span></button>
   <button data-panel="settings"><svg><use href="#ico-gear"/></svg><span>Mer</span></button>
 </nav>
 
@@ -113,8 +113,9 @@
 
   <div class="panel" data-panel="draw">
     <h2>Tegn på kartet</h2>
+    <button class="tile wide" id="drawAddProp"><span class="sw sw-boundary"></span><b>Eiendom fra Kartverket</b><small>Gårds- og bruksnummer, eller trykk på eiendommen i kartet</small></button>
     <div class="drawgrid">
-      <button class="tile" data-draw="boundary"><span class="sw sw-boundary"></span><b>Eiendomsgrense</b><small>Sett hjørnepunkter</small></button>
+      <button class="tile" data-draw="boundary"><span class="sw sw-boundary"></span><b>Egen grense</b><small>Sett hjørnepunkter selv</small></button>
       <button class="tile" data-draw="hjort"><span class="sw sw-hjort"></span><b>Hjortesti</b><small>Der hjorten trekker</small></button>
       <button class="tile" data-draw="jakt"><span class="sw sw-jakt"></span><b>Jaktsti</b><small>Ruten dere går</small></button>
       <button class="tile" data-draw="post"><span class="sw sw-post"></span><b>Post / tårn</b><small>Ett punkt</small></button>
@@ -131,7 +132,11 @@
   </div>
 
   <div class="panel" data-panel="list">
-    <h2>Grense, stier og poster</h2>
+    <h2>Eiendommer</h2>
+    <p class="muted small">Jaktområdet er alle eiendommene under. Grensevarselet gjelder dem alle, og de deles med laget.</p>
+    <ul id="areaList" class="list"></ul>
+    <button class="btn primary wide" id="aAdd">+ Legg til eiendom</button>
+    <h3>Stier og poster</h3>
     <ul id="featList" class="list"></ul>
   </div>
 
@@ -159,8 +164,8 @@
     </div>
 
     <h3>Kart uten dekning</h3>
-    <p class="muted small">Lagre kartet for eiendommen på telefonen før dere drar ut.</p>
-    <button class="btn" id="cOffline">Last ned kart for eiendommen</button>
+    <p class="muted small">Lagre kartet rundt eiendommene på telefonen før dere drar ut.</p>
+    <button class="btn" id="cOffline">Last ned kart</button>
     <div id="offProg" class="progress" hidden><div></div></div>
     <p id="offText" class="muted small"></p>
 
@@ -177,7 +182,7 @@
       <p class="muted small">Tom = standard offentlig server. Data er kryptert med gruppekoden før den sendes. Kan byttes til egen Mosquitto med WebSockets.</p>
       <button class="btn ghost" id="cBrokerSave">Bruk server</button>
     </details>
-    <p class="muted small ver">Jakt v1.1</p>
+    <p class="muted small ver">Jakt v1.2</p>
   </div>
 </div>
 
@@ -215,6 +220,7 @@
   <symbol id="ico-msg" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
   <symbol id="ico-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="2"/></symbol>
   <symbol id="ico-list" viewBox="0 0 24 24"><path d="M3 7c4-4 6 4 10 0s6 4 8 2M3 13c4-4 6 4 10 0s6 4 8 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="6" cy="19" r="1.6" fill="currentColor"/><path d="M10 19h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="ico-area" viewBox="0 0 24 24"><path d="M4 6l6-2 5 3 5-2v13l-5 2-5-3-6 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8 10.5l3 2.5 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 2.5"/></symbol>
   <symbol id="ico-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
 </svg>
 

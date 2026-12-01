@@ -26,7 +26,7 @@ const LAYERS = {
   grey: { url: 'https://cache.kartverket.no/v1/wmts/1.0.0/topograatone/default/webmercator/{z}/{y}/{x}.png', attr: '© <a href="https://www.kartverket.no/">Kartverket</a>', max: 18 },
   sat: { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attr: 'Flyfoto © Esri, Maxar, Earthstar Geographics', max: 19 }
 };
-const TYPE_NAME = { boundary: 'Eiendomsgrense', hjort: 'Hjortesti', jakt: 'Jaktsti', post: 'Post / tårn' };
+const TYPE_NAME = { boundary: 'Grense', hjort: 'Hjortesti', jakt: 'Jaktsti', post: 'Post / tårn' };
 
 /* ---------- Lagring ---------- */
 const store = {
@@ -36,11 +36,40 @@ const store = {
 const cfg = Object.assign({ id: uid(), name: '', color: COLORS[0], code: '', warn: 50, sound: true, vibrate: true, wake: false, broker: '', layer: 'topo', track: true }, store.get('cfg', {}));
 store.set('cfg', cfg);
 const saveCfg = () => store.set('cfg', cfg);
-let data = Object.assign({ boundaries: [], trails: [], posts: [], updated: 0 }, store.get('data', {}));
+/* ---------- Eiendommer ----------
+   data.areas = [{ id, name, src: 'kartverket'|'tegnet'|'import', mat: {knr,kommune,gnr,bnr,fnr,snr}|null,
+                   parts: [{ outer: ring, holes: [ring], sameie, label, acc }] }]
+   data.boundaries holdes lik yttergrensene, så eldre versjoner av appen fortsatt ser grensene. */
+const ringSig = r => r.length + ':' + r[0][0] + ',' + r[0][1];
+function syncBoundaries(d) {
+  d.boundaries = d.areas.flatMap(a => a.parts.map(p => p.outer));
+  d.bsig = d.boundaries.map(ringSig).join('|');
+}
+function normalizeData(d) {
+  d = Object.assign({ boundaries: [], trails: [], posts: [], updated: 0 }, d || {});
+  if (!Array.isArray(d.areas)) {
+    d.areas = d.boundaries.length ? [{ id: uid(), name: 'Eiendomsgrense', src: 'tegnet', mat: null, parts: d.boundaries.map(r => ({ outer: r, holes: [] })) }] : [];
+  } else if (d.bsig !== d.boundaries.map(ringSig).join('|')) {
+    // En eldre versjon av appen har endret grensene direkte: ta med nye og fjern slettede
+    const keepSig = new Set(d.boundaries.map(ringSig)), have = new Set();
+    d.areas.forEach(a => { a.parts = a.parts.filter(p => keepSig.has(ringSig(p.outer))); a.parts.forEach(p => have.add(ringSig(p.outer))); });
+    d.areas = d.areas.filter(a => a.parts.length);
+    const extra = d.boundaries.filter(r => !have.has(ringSig(r)));
+    if (extra.length) d.areas.push({ id: uid(), name: 'Tegnet grense', src: 'tegnet', mat: null, parts: extra.map(r => ({ outer: r, holes: [] })) });
+  }
+  syncBoundaries(d);
+  return d;
+}
+const emptyData = () => normalizeData({});
+let data = normalizeData(store.get('data', {}));
+const allParts = () => data.areas.flatMap(a => a.parts);
+const partArea = p => Math.max(0, Geo.ringArea(p.outer) - (p.holes || []).reduce((s, h) => s + Geo.ringArea(h), 0));
+const areaArea = a => a.parts.reduce((s, p) => s + partArea(p), 0);
+const matTxt = m => `${m.gnr}/${m.bnr}${m.fnr ? '/' + m.fnr : ''}${m.snr ? '/' + m.snr : ''}`;
 const peers = {};          // id -> {name,color,lat,lng,acc,ts,zone,marker}
 const msgLog = store.get('msglog', []);
 let me = null;             // {lat,lng,acc,ts}
-let zoneState = 'unknown', zoneInfo = null;
+let zoneState = 'unknown', zoneInfo = null, zoneEnclave = false;
 let follow = true;
 
 /* ---------- Små UI-hjelpere ---------- */
@@ -48,6 +77,7 @@ function toast(html, ms = 4500) {
   const el = document.createElement('div');
   el.className = 'toast'; el.innerHTML = html;
   $('#toasts').appendChild(el);
+  while ($('#toasts').children.length > 3) $('#toasts').firstElementChild.remove(); // maks tre om gangen
   setTimeout(() => el.remove(), ms);
 }
 function modal({ title, body = '', buttons = [{ label: 'OK', value: true, cls: 'primary' }], onOpen }) {
@@ -172,11 +202,14 @@ const trailStyle = t => t.type === 'hjort'
 
 function renderFeatures() {
   featLayer.clearLayers();
-  const interactive = !editor;
-  data.boundaries.forEach((r, i) => {
-    L.polygon(r, { color: '#e5372b', weight: 4, fill: true, fillOpacity: 0.05, interactive })
-      .bindPopup(() => popupHtml('Eiendomsgrense', Geo.fmtArea(Geo.ringArea(r)), 'b', i)).addTo(featLayer);
-  });
+  const interactive = !editor && !picking;
+  data.areas.forEach(a => a.parts.forEach(p => {
+    // Jordsameie stiplet, egne teiger heltrukket. Enklaver blir hull med grå fyll.
+    L.polygon([p.outer, ...(p.holes || [])], { color: '#e5372b', weight: p.sameie ? 3 : 4, dashArray: p.sameie ? '10 7' : null, fill: true, fillOpacity: p.sameie ? 0.03 : 0.06, interactive })
+      .bindPopup(() => areaPopup(a, p)).addTo(featLayer);
+    (p.holes || []).forEach(h => L.polygon(h, { color: '#e5372b', weight: 2, dashArray: '4 4', fillColor: '#000', fillOpacity: 0.2, interactive })
+      .bindPopup(`<b>Annen eiendom</b><br><small>Enklave inne i ${esc(a.name)} – ikke en del av jaktområdet</small>`).addTo(featLayer));
+  }));
   data.trails.forEach(t => {
     // bred usynlig linje gjør det lett å treffe med fingeren
     const hit = L.polyline(t.pts, { weight: 22, opacity: 0, interactive });
@@ -193,48 +226,59 @@ function renderFeatures() {
   renderFeatList();
   updateZone();
 }
-function popupHtml(title, sub, kind, id) {
+function popupHtml(title, sub, kind, id, delLabel = 'Slett') {
   return `<b>${esc(title)}</b><br><small>${esc(sub)}</small><div class="row wrap">` +
-    (kind !== 'b' ? `<button class="btn ghost" data-act="rename" data-k="${kind}" data-id="${esc(id)}">Endre navn</button>` : '') +
-    `<button class="btn danger" data-act="del" data-k="${kind}" data-id="${esc(id)}">Slett</button></div>`;
+    `<button class="btn ghost" data-act="rename" data-k="${kind}" data-id="${esc(id)}">Endre navn</button>` +
+    `<button class="btn danger" data-act="del" data-k="${kind}" data-id="${esc(id)}">${esc(delLabel)}</button></div>`;
+}
+function areaPopup(a, p) {
+  const sub = [p.label ? (p.sameie ? 'Jordsameie ' : 'Teig ') + p.label : (p.sameie ? 'Jordsameie' : ''), Geo.fmtArea(partArea(p)), p.acc === 'Rødt' ? 'usikker grense' : ''].filter(Boolean).join(' · ');
+  return popupHtml(a.name, sub, 'a', a.id, 'Fjern eiendom');
 }
 map.on('popupopen', e => {
   e.popup.getElement().querySelectorAll('[data-act]').forEach(b => b.onclick = () => { map.closePopup(); featAction(b.dataset.act, b.dataset.k, b.dataset.id); });
 });
 async function featAction(act, k, id) {
   if (act === 'zoom') {
-    if (k === 'b') map.fitBounds(L.polygon(data.boundaries[id]).getBounds(), { padding: [40, 40] });
+    if (k === 'a') { const a = data.areas.find(x => x.id === id); if (a) fitRings(a.parts.map(p => p.outer)); }
     if (k === 't') { const t = data.trails.find(x => x.id === id); if (t) map.fitBounds(L.polyline(t.pts).getBounds(), { padding: [40, 40] }); }
     if (k === 'p') { const p = data.posts.find(x => x.id === id); if (p) map.setView([p.lat, p.lng], 17); }
     follow = false; updateFollowBtn(); closeSheet(); return;
   }
   if (act === 'rename') {
-    const arr = k === 't' ? data.trails : data.posts, o = arr.find(x => x.id === id);
+    const arr = k === 'a' ? data.areas : k === 't' ? data.trails : data.posts, o = arr.find(x => x.id === id);
     if (!o) return;
     const r = await askName('Nytt navn', o.name); if (!r) return;
     o.name = r.name; commit();
   }
   if (act === 'del') {
-    const what = k === 'b' ? 'denne grensen' : k === 't' ? 'denne stien' : 'denne posten';
-    const ok = await modal({ title: 'Slette?', body: `<p>Vil du slette ${what}? Det slettes også hos de andre i gruppa.</p>`, buttons: [{ label: 'Avbryt', value: false, cls: 'ghost' }, { label: 'Slett', value: true, cls: 'danger' }] });
+    const a = k === 'a' && data.areas.find(x => x.id === id);
+    const what = k === 'a' ? `eiendommen «${a ? a.name : ''}»` : k === 't' ? 'denne stien' : 'denne posten';
+    const ok = await modal({ title: k === 'a' ? 'Fjerne eiendom?' : 'Slette?', body: `<p>Vil du fjerne ${esc(what)}? Den forsvinner også hos de andre i gruppa.</p>`, buttons: [{ label: 'Avbryt', value: false, cls: 'ghost' }, { label: k === 'a' ? 'Fjern' : 'Slett', value: true, cls: 'danger' }] });
     if (!ok) return;
-    if (k === 'b') data.boundaries.splice(+id, 1);
+    if (k === 'a') data.areas = data.areas.filter(x => x.id !== id);
     if (k === 't') data.trails = data.trails.filter(x => x.id !== id);
     if (k === 'p') data.posts = data.posts.filter(x => x.id !== id);
     commit();
   }
 }
 function commit() {
+  syncBoundaries(data);
   data.updated = Date.now();
   store.set('data', data);
   renderFeatures();
   publishData();
 }
+function fitRings(rings) {
+  if (!rings.length) return;
+  map.fitBounds(L.featureGroup(rings.map(r => L.polygon(r))).getBounds(), { padding: [40, 40] });
+  follow = false; updateFollowBtn();
+}
 function fitProperty() {
   const g = [];
-  data.boundaries.forEach(r => g.push(L.polygon(r)));
+  allParts().forEach(p => g.push(L.polygon(p.outer)));
   if (!g.length) data.trails.forEach(t => g.push(L.polyline(t.pts)));
-  if (!g.length) { toast('Ingen grense eller stier ennå – bruk «Tegn».'); return; }
+  if (!g.length) { toast('Ingen eiendom eller stier ennå – legg til under «Område».'); return; }
   map.fitBounds(L.featureGroup(g).getBounds(), { padding: [40, 40] });
   follow = false; updateFollowBtn();
 }
@@ -274,20 +318,24 @@ function setZoneUI(state, text) {
 function updateZone() {
   if (!me) return;
   const p = [me.lat, me.lng];
-  const z = Geo.zone(p, data.boundaries, +cfg.warn || 0);
+  const parts = allParts();
+  const z = Geo.zone(p, parts, +cfg.warn || 0);
   zoneInfo = z;
   const accTxt = me.acc > 30 ? ` (±${me.acc} m)` : '';
-  if (z.state === 'none') setZoneUI('unknown', 'Ingen grense satt' + accTxt);
+  if (z.state === 'none') setZoneUI('unknown', 'Ingen eiendom lagt inn' + accTxt);
   else if (z.state === 'inside') setZoneUI('inside', `Innenfor · ${Geo.fmtDist(z.edge)} til grensen${accTxt}`);
   else if (z.state === 'near') setZoneUI('near', `Nær grensen · ${Geo.fmtDist(z.edge)}${accTxt}`);
+  else if (z.enclave) setZoneUI('outside', `ANNEN EIENDOM · ${Geo.fmtDist(z.edge)}${accTxt}`);
   else setZoneUI('outside', `UTENFOR · ${Geo.fmtDist(z.edge)}${accTxt}`);
 
-  const prev = zoneState; zoneState = z.state;
-  const back = () => { const q = Geo.nearestEdgePoint(p, data.boundaries); return q ? Geo.compass(Geo.bearing(p, q)) : ''; };
-  if (z.state === 'outside' && (prev !== 'outside' || (Date.now() - lastAlarmAt > 30000 && Date.now() > alarmSnoozeUntil))) {
-    showAlarm('Du er utenfor grensen!', `${Geo.fmtDist(z.edge)} utenfor. Gå mot ${back()} for å komme inn igjen.`, false);
+  const prev = zoneState, prevEnclave = zoneEnclave; zoneState = z.state; zoneEnclave = !!z.enclave;
+  const back = () => { const q = Geo.nearestEdgePoint(p, Geo.allRings(parts)); return q ? Geo.compass(Geo.bearing(p, q)) : ''; };
+  if (z.state === 'outside' && (prev !== 'outside' || prevEnclave !== zoneEnclave || (Date.now() - lastAlarmAt > 30000 && Date.now() > alarmSnoozeUntil))) {
+    const title = z.enclave ? 'Du er på en annen eiendom!' : 'Du er utenfor grensen!';
+    const text = z.enclave ? `En enklave inne i jaktområdet. Gå mot ${back()} (${Geo.fmtDist(z.edge)}) for å komme ut av den.` : `${Geo.fmtDist(z.edge)} utenfor. Gå mot ${back()} for å komme inn igjen.`;
+    showAlarm(title, text, false);
     beep(880, 4); buzz([400, 150, 400, 150, 600]); lastAlarmAt = Date.now();
-    notify('Du er utenfor grensen!', `${Geo.fmtDist(z.edge)} utenfor. Gå mot ${back()}.`);
+    notify(title, text);
   } else if (z.state === 'near' && prev === 'inside') {
     showAlarm('Nær grensen', `${Geo.fmtDist(z.edge)} til grensen (${back()}).`, true);
     beep(660, 2); buzz([250, 120, 250]);
@@ -416,7 +464,7 @@ function connect() {
       gotRemoteData = true;
       if (m.updated > data.updated) {
         const first = !data.updated;
-        data = Object.assign({ boundaries: [], trails: [], posts: [] }, m);
+        data = normalizeData(m);
         store.set('data', data); renderFeatures();
         if (!first && m.by !== cfg.name) toast(`Kartet ble oppdatert av <b>${esc(m.by || 'en annen')}</b>`);
         if (first) fitProperty();
@@ -474,7 +522,7 @@ function renderMsgLog() {
 }
 
 /* ---------- Tegning ---------- */
-let editor = null;
+let editor = null, picking = false;
 function startDraw(mode) {
   closeSheet();
   editor = { mode, pts: [], shape: null, verts: L.layerGroup().addTo(map) };
@@ -504,10 +552,13 @@ async function addEditorPoint(ll) {
   }
   editor.pts.push(ll); redrawEditor();
 }
-map.on('click', e => { if (editor) addEditorPoint([e.latlng.lat, e.latlng.lng]); });
+map.on('click', e => {
+  const ll = [e.latlng.lat, e.latlng.lng];
+  if (picking) pickAt(ll); else if (editor) addEditorPoint(ll);
+});
 $('#dUndo').onclick = () => { if (editor) { editor.pts.pop(); redrawEditor(); } };
-$('#dHere').onclick = () => { if (!me) return toast('Venter på GPS …'); addEditorPoint([me.lat, me.lng]); };
-$('#dCancel').onclick = () => endDraw();
+$('#dHere').onclick = () => { if (!me) return toast('Venter på GPS …'); if (picking) pickAt([me.lat, me.lng]); else addEditorPoint([me.lat, me.lng]); };
+$('#dCancel').onclick = () => { if (picking) endPick(); else endDraw(); };
 $('#dDone').onclick = async () => {
   const e = editor; if (!e) return;
   if (e.mode === 'post') return endDraw();
@@ -523,12 +574,11 @@ $('#dDone').onclick = async () => {
   }
 };
 async function saveBoundary(pts) {
-  if (data.boundaries.length) {
-    const v = await modal({ title: 'Ny grense', body: '<p>Det finnes allerede en grense. Skal den nye erstatte den, eller legges til (f.eks. et ekstra teig)?</p>', buttons: [{ label: 'Avbryt', value: 0, cls: 'ghost' }, { label: 'Legg til', value: 2 }, { label: 'Erstatt', value: 1, cls: 'primary' }] });
-    if (!v) return;
-    if (v === 1) data.boundaries = [];
-  }
-  data.boundaries.push(pts); commit();
+  const n = data.areas.filter(a => a.src === 'tegnet').length + 1;
+  const r = await askName('Navn på grensen', 'Tegnet grense' + (n > 1 ? ' ' + n : ''));
+  if (!r) return;
+  data.areas.push({ id: uid(), name: r.name, src: 'tegnet', mat: null, parts: [{ outer: pts, holes: [] }] });
+  commit(); toast(`«${esc(r.name)}» lagt til i jaktområdet`);
 }
 function endDraw() {
   if (editor) { if (editor.shape) map.removeLayer(editor.shape); map.removeLayer(editor.verts); }
@@ -581,12 +631,14 @@ $('#importFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   let res;
   try { res = Geo.parseFile(f.name, await f.text()); } catch (err) { return toast('Klarte ikke å lese filen'); }
-  const nb = res.boundaries.filter(r => r.length >= 3), nl = res.lines.filter(l => l.pts.length >= 2), np = res.points;
+  const nb = (res.polys || []).filter(p => p.outer.length >= 3), nl = res.lines.filter(l => l.pts.length >= 2), np = res.points;
   if (!nb.length && !nl.length && !np.length) return toast('Fant ingen grenser, stier eller punkter i filen');
-  let lineType = 'jakt', polyAs = 'boundary';
-  const segs = [];
+  let lineType = 'jakt';
+  const defName = f.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').slice(0, 40);
   const body = `<p>Fant ${nb.length} flate(r), ${nl.length} linje(r) og ${np.length} punkt(er).</p>` +
-    (nb.length ? `<p><b>Flater</b> brukes som eiendomsgrense.</p><label class="check"><input type="checkbox" id="impReplace" checked> Erstatt eksisterende grense</label>` : '') +
+    (nb.length || nl.length ? `<label>Navn på eiendommen<input id="impName" maxlength="40" value="${esc(defName)}"></label>` : '') +
+    (nb.length ? `<p class="muted small">Flatene legges til som en ny eiendom i jaktområdet.</p>` : '') +
+    (data.areas.length && nb.length ? `<label class="check"><input type="checkbox" id="impReplace"> Fjern eiendommene som er lagt inn fra før</label>` : '') +
     (nl.length ? `<p><b>Linjer importeres som:</b></p><div class="seg" id="impType"><button class="btn" data-v="jakt" aria-pressed="true">Jaktsti</button><button class="btn" data-v="hjort" aria-pressed="false">Hjortesti</button><button class="btn" data-v="boundary" aria-pressed="false">Grense</button></div>` : '') +
     (np.length ? `<p>Punkter blir poster.</p>` : '');
   const ok = await modal({
@@ -594,13 +646,14 @@ $('#importFile').onchange = async e => {
     onOpen: () => $$('#impType button').forEach(b => b.onclick = () => { lineType = b.dataset.v; $$('#impType button').forEach(x => x.setAttribute('aria-pressed', x === b)); })
   });
   if (!ok) return;
-  const replace = $('#impReplace')?.checked;
-  if (nb.length && replace) data.boundaries = [];
-  nb.forEach(r => data.boundaries.push(r));
+  if ($('#impReplace')?.checked) data.areas = [];
+  const simp = r => Geo.simplifyRing(r, 0.5);
+  const parts = nb.map(p => ({ outer: simp(p.outer), holes: (p.holes || []).filter(h => h.length >= 3).map(simp), sameie: !!p.sameie, label: p.label || '' }));
   nl.forEach((l, i) => {
-    if (lineType === 'boundary') data.boundaries.push(l.pts);
+    if (lineType === 'boundary') { if (l.pts.length >= 3) parts.push({ outer: simp(l.pts), holes: [] }); }
     else data.trails.push({ id: uid(), type: lineType, name: l.name || TYPE_NAME[lineType] + ' ' + (i + 1), pts: l.pts, by: cfg.name });
   });
+  if (parts.length) data.areas.push({ id: uid(), name: ($('#impName')?.value || '').trim() || defName || 'Importert', src: 'import', mat: null, parts });
   np.forEach((p, i) => data.posts.push({ id: uid(), name: p.name || 'Post ' + (i + 1), lat: p.lat, lng: p.lng }));
   commit(); closeSheet(); fitProperty(); toast('Importert');
 };
@@ -609,13 +662,27 @@ $('#cExport').onclick = () => copyText(JSON.stringify(Geo.toGeoJSON(data)), 'Geo
 /* ---------- Lagre kart offline ---------- */
 $('#cOffline').onclick = async () => {
   if (!('caches' in window)) return toast('Nettleseren støtter ikke lagring av kart');
-  let b;
-  if (data.boundaries.length) b = L.featureGroup(data.boundaries.map(r => L.polygon(r))).getBounds().pad(0.15);
-  else b = map.getBounds();
-  const tiles = Geo.tilesFor([[b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]], 10, 17);
-  if (tiles.length > 6000) return toast(`Området er for stort (${tiles.length} kartbiter). Zoom inn eller tegn grensen først.`);
-  const ok = await modal({ title: 'Last ned kart', body: `<p>${data.boundaries.length ? 'Eiendommen' : 'Området på skjermen'} med litt margin, zoomnivå 10–17: ${tiles.length} kartbiter (ca. ${Math.round(tiles.length * 0.025)} MB) i «${$('#layerMenu .on')?.textContent || 'Topografisk'}».</p><p class="muted small">Bruk wifi om mulig.</p>`, buttons: [{ label: 'Avbryt', value: false, cls: 'ghost' }, { label: 'Last ned', value: true, cls: 'primary' }] });
+  const MAX = 8000, mb = n => Math.round(n * 0.025);
+  const b = map.getBounds();
+  const choices = {
+    area: allParts().length ? Geo.tilesAround(allParts().map(p => p.outer), 300, 10, 17) : null,
+    screen: Geo.tilesFor([[b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]], 10, 17)
+  };
+  let pick = choices.area && choices.area.length <= MAX ? 'area' : 'screen';
+  if (choices[pick].length > MAX) return toast(`Området er for stort (${choices[pick].length} kartbiter). Zoom inn på kartet først.`);
+  const opt = (v, label) => {
+    const t = choices[v]; if (!t) return '';
+    const big = t.length > MAX;
+    return `<button class="btn opt" data-v="${v}" aria-pressed="${pick === v}" ${big ? 'disabled' : ''}><b>${label}</b><small>${t.length} kartbiter · ca. ${mb(t.length)} MB${big ? ' – for stort, zoom inn' : ''}</small></button>`;
+  };
+  const ok = await modal({
+    title: 'Last ned kart',
+    body: `<p>Zoomnivå 10–17 i «${esc($('#layerMenu .on')?.textContent || 'Topografisk')}».</p><div class="seg col" id="offPick">${opt('area', 'Rundt eiendommene (300 m margin)')}${opt('screen', 'Det som vises på skjermen')}</div><p class="muted small">Bruk wifi om mulig.</p>`,
+    buttons: [{ label: 'Avbryt', value: false, cls: 'ghost' }, { label: 'Last ned', value: true, cls: 'primary' }],
+    onOpen: () => $$('#offPick button').forEach(x => x.onclick = () => { pick = x.dataset.v; $$('#offPick button').forEach(y => y.setAttribute('aria-pressed', y === x)); })
+  });
   if (!ok) return;
+  const tiles = choices[pick];
   const cache = await caches.open('jakt-tiles');
   const tpl = LAYERS[cfg.layer].url;
   let done = 0, fail = 0;
@@ -635,6 +702,168 @@ $('#cOffline').onclick = async () => {
   await Promise.all([1, 2, 3, 4, 5, 6].map(worker));
   $('#offText').textContent = fail ? `Ferdig – ${fail} av ${tiles.length} feilet. Prøv igjen for å hente resten.` : `Ferdig – ${tiles.length} kartbiter lagret på telefonen.`;
 };
+
+/* ---------- Eiendom fra Kartverket ---------- */
+// Åpne API-er uten nøkkel. Svarene inneholder matrikkelnummer og grenser, ikke eiere.
+const KV = 'https://api.kartverket.no';
+async function kvGet(path) {
+  const url = KV + path;
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } catch (e) {
+    // Reserve i Android-appen: hent via telefonens egen nettverksstakk
+    const H = NATIVE && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
+    if (!H) throw e;
+    const r = await H.get({ url, responseType: 'json' });
+    if (r.status !== 200) throw new Error('HTTP ' + r.status);
+    return typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+  }
+}
+let kommuner = store.get('kommuner', null);
+async function loadKommuner() {
+  if (kommuner && kommuner.list && kommuner.ts > Date.now() - 30 * 864e5) return kommuner.list;
+  try {
+    const j = await kvGet('/kommuneinfo/v1/kommuner');
+    const list = j.map(k => ({ nr: k.kommunenummer, navn: k.kommunenavnNorsk || k.kommunenavn })).sort((a, b) => a.navn.localeCompare(b.navn, 'no'));
+    kommuner = { ts: Date.now(), list }; store.set('kommuner', kommuner);
+    return list;
+  } catch { return (kommuner && kommuner.list) || []; }
+}
+const kommuneNavn = nr => ((kommuner && kommuner.list) || []).find(k => k.nr === nr)?.navn || nr;
+function parseKommune(txt, list) {
+  const t = txt.trim(), num = t.match(/\b(\d{4})\b/);
+  if (num) return list.find(k => k.nr === num[1]) || { nr: num[1], navn: num[1] };
+  const low = t.toLowerCase();
+  const exact = list.filter(k => k.navn.toLowerCase() === low);
+  if (exact.length === 1) return exact[0];
+  const start = list.filter(k => k.navn.toLowerCase().startsWith(low));
+  return low && start.length === 1 ? start[0] : null;
+}
+const posInt = v => { const n = parseInt(String(v).trim(), 10); return n > 0 ? n : 0; };
+
+// Steg 1: kommune + gnr/bnr, eller velg på kartet
+async function addPropertyDialog(pre = {}) {
+  closeSheet();
+  const listP = loadKommuner();
+  const v = await modal({
+    title: 'Legg til eiendom',
+    body: `<p class="muted small">Skriv kommune og gårds- og bruksnummer, eller trykk på eiendommen i kartet.</p>
+      <label>Kommune<input id="pKom" list="pKomList" autocomplete="off" placeholder="F.eks. Sauda" value="${esc(pre.kom || '')}"></label>
+      <datalist id="pKomList"></datalist>
+      <div class="row">
+        <label class="grow">Gårdsnr.<input id="pGnr" inputmode="numeric" maxlength="5" value="${esc(pre.gnr || '')}"></label>
+        <label class="grow">Bruksnr.<input id="pBnr" inputmode="numeric" maxlength="5" value="${esc(pre.bnr || '')}"></label>
+      </div>
+      <details class="adv"${pre.fnr || pre.snr ? ' open' : ''}><summary>Feste- og seksjonsnummer</summary>
+        <div class="row"><label class="grow">Festenr.<input id="pFnr" inputmode="numeric" maxlength="4" value="${esc(pre.fnr || '')}"></label>
+        <label class="grow">Seksjonsnr.<input id="pSnr" inputmode="numeric" maxlength="4" value="${esc(pre.snr || '')}"></label></div></details>
+      ${pre.err ? `<p class="err">${esc(pre.err)}</p>` : ''}`,
+    buttons: [{ label: 'Avbryt', value: 0, cls: 'ghost' }, { label: 'Velg på kartet', value: 2 }, { label: 'Hent', value: 1, cls: 'primary' }],
+    onOpen: () => listP.then(list => { const dl = $('#pKomList'); if (dl) dl.innerHTML = list.map(k => `<option value="${esc(k.navn)} (${k.nr})"></option>`).join(''); })
+  });
+  if (v === 2) return startPick();
+  if (v !== 1) return;
+  const f = { kom: $('#pKom').value, gnr: $('#pGnr').value, bnr: $('#pBnr').value, fnr: $('#pFnr').value, snr: $('#pSnr').value };
+  const list = await listP;
+  const k = parseKommune(f.kom, list);
+  if (!k) return addPropertyDialog({ ...f, err: list.length ? 'Fant ikke kommunen. Velg fra listen eller skriv kommunenummeret.' : 'Fikk ikke hentet kommunelisten. Skriv kommunenummeret (4 siffer).' });
+  if (!posInt(f.gnr) || !posInt(f.bnr)) return addPropertyDialog({ ...f, err: 'Skriv gårdsnummer og bruksnummer.' });
+  fetchProperty({ knr: k.nr, kommune: k.navn, gnr: posInt(f.gnr), bnr: posInt(f.bnr), fnr: posInt(f.fnr), snr: posInt(f.snr) }, f);
+}
+
+// Velg på kartet: slå opp eiendommen der man trykker (eller der man står)
+function startPick() {
+  closeSheet(); picking = true;
+  $('#drawTitle').textContent = 'Velg eiendom';
+  $('#drawHelp').textContent = 'Trykk inne på eiendommen i kartet, eller bruk posisjonen din';
+  $('#dUndo').hidden = true; $('#dDone').hidden = true;
+  $('#drawBar').hidden = false; $('#tabbar').style.visibility = 'hidden';
+  follow = false; updateFollowBtn(); renderFeatures();
+}
+function endPick() {
+  picking = false; $('#dDone').hidden = false;
+  $('#drawBar').hidden = true; $('#tabbar').style.visibility = '';
+  renderFeatures();
+}
+async function pickAt(ll) {
+  endPick();
+  toast('Slår opp eiendommen …', 2000);
+  let j;
+  try { j = await kvGet(`/eiendom/v1/punkt?nord=${ll[0].toFixed(7)}&ost=${ll[1].toFixed(7)}&koordsys=4258&radius=1&treffPerSide=50`); }
+  catch { return modal({ title: 'Fikk ikke kontakt', body: '<p>Klarte ikke å slå opp eiendommen hos Kartverket. Sjekk dekningen og prøv igjen.</p>' }); }
+  const uniq = new Map();
+  (j.eiendom || []).forEach(e => {
+    const m = { knr: e.kommunenummer, gnr: e.gardsnummer, bnr: e.bruksnummer, fnr: e.festenummer || 0, snr: e.seksjonsnummer || 0, sameie: !!e.uregistrertjordsameie, label: e.matrikkelnummertekst };
+    uniq.set([m.knr, m.gnr, m.bnr, m.fnr, m.snr].join('-'), m);
+  });
+  const hits = [...uniq.values()];
+  if (!hits.length) return toast('Fant ingen eiendom akkurat der. Prøv et annet punkt.');
+  await loadKommuner();
+  let m = hits[0];
+  if (hits.length > 1) {
+    const i = await modal({
+      title: 'Velg bruk',
+      body: `<p>${hits[0].sameie ? `Punktet ligger i jordsameiet ${esc(hits[0].label)}, som eies av flere bruk sammen.` : 'Flere eiendommer ligger akkurat her.'} Velg eiendommen du vil legge til. Du får velge om sameiet skal være med etterpå.</p>`,
+      buttons: [{ label: 'Avbryt', value: -1, cls: 'ghost' }, ...hits.map((h, i) => ({ label: matTxt(h), value: i }))]
+    });
+    if (i == null || i < 0) return;
+    m = hits[i];
+  }
+  m.kommune = kommuneNavn(m.knr);
+  fetchProperty(m, { kom: `${m.kommune} (${m.knr})`, gnr: m.gnr, bnr: m.bnr, fnr: m.fnr || '', snr: m.snr || '' });
+}
+
+// Steg 2: hent teigene, vis dem på kartet og la brukeren velge hva som skal med
+const previewLayer = L.layerGroup().addTo(map);
+async function fetchProperty(m, form) {
+  toast(`Henter ${esc(m.kommune)} ${matTxt(m)} fra Kartverket …`, 2500);
+  let fc;
+  try {
+    const q = new URLSearchParams({ kommunenummer: m.knr, gardsnummer: m.gnr, bruksnummer: m.bnr, omrade: 'true' });
+    if (m.fnr) q.set('festenummer', m.fnr);
+    if (m.snr) q.set('seksjonsnummer', m.snr);
+    fc = await kvGet('/eiendom/v1/geokoding?' + q);
+  } catch { return modal({ title: 'Fikk ikke kontakt', body: '<p>Klarte ikke å hente eiendommen fra Kartverket. Sjekk dekningen og prøv igjen.</p>' }); }
+  const parts = Geo.partsFromKartverket(fc);
+  if (!parts.length) return addPropertyDialog({ ...form, err: `Fant ingen eiendom ${matTxt(m)} i ${m.kommune}.` });
+
+  const own = parts.filter(p => !p.sameie);
+  const groups = [...new Set(parts.filter(p => p.sameie).map(p => p.label))].map(label => ({ label, parts: parts.filter(p => p.sameie && p.label === label) }));
+  const sumA = ps => Geo.fmtArea(ps.reduce((s, p) => s + partArea(p), 0));
+  const holes = parts.reduce((s, p) => s + p.holes.length, 0);
+  previewLayer.clearLayers();
+  parts.forEach(p => L.polygon([p.outer, ...p.holes], { color: '#2f8cff', weight: 3, dashArray: p.sameie ? '10 7' : null, fillOpacity: 0.12, interactive: false }).addTo(previewLayer));
+  fitRings(parts.map(p => p.outer));
+
+  const existing = data.areas.find(a => a.mat && a.mat.knr === m.knr && a.mat.gnr === m.gnr && a.mat.bnr === m.bnr && (a.mat.fnr || 0) === (m.fnr || 0) && (a.mat.snr || 0) === (m.snr || 0));
+  const ok = await modal({
+    title: `${m.kommune} ${matTxt(m)}`,
+    body: `<label>Navn<input id="pName" maxlength="40" value="${esc(existing ? existing.name : m.kommune + ' ' + matTxt(m))}"></label>
+      <p class="muted small">Velg hva som skal være med i jaktområdet:</p>
+      ${own.length ? `<label class="check"><input type="checkbox" id="pOwn" checked> ${own.length} ${own.length === 1 ? 'egen teig' : 'egne teiger'} · ${sumA(own)}</label>` : ''}
+      ${groups.map((g, i) => `<label class="check"><input type="checkbox" data-sameie="${i}"${own.length ? '' : ' checked'}> Jordsameie ${esc(g.label)} · ${sumA(g.parts)}</label>`).join('')}
+      ${groups.length ? '<p class="muted small">Jaktretten i et jordsameie tilhører alle eierne sammen. Ta det med hvis avtalen deres gjelder det.</p>' : ''}
+      ${parts.some(p => p.acc === 'Rødt') ? '<p class="muted small">Kartverket merker noen av grensene som usikre, så den virkelige grensen kan avvike.</p>' : ''}
+      ${holes ? `<p class="muted small">${holes} ${holes === 1 ? 'enklave' : 'enklaver'} (annen eiendom inne i teigene) er med. Appen varsler hvis du går inn i dem.</p>` : ''}
+      ${existing ? '<p class="muted small">Eiendommen er lagt inn fra før og blir erstattet.</p>' : ''}`,
+    buttons: [{ label: 'Avbryt', value: false, cls: 'ghost' }, { label: existing ? 'Oppdater' : 'Legg til', value: true, cls: 'primary' }]
+  });
+  previewLayer.clearLayers();
+  if (!ok) return;
+  const chosen = [...($('#pOwn')?.checked ? own : []), ...groups.filter((g, i) => $(`[data-sameie="${i}"]`)?.checked).flatMap(g => g.parts)];
+  if (!chosen.length) return toast('Ingenting valgt – eiendommen ble ikke lagt til');
+  const area = { id: existing ? existing.id : uid(), name: $('#pName').value.trim() || m.kommune + ' ' + matTxt(m), src: 'kartverket',
+    mat: { knr: m.knr, kommune: m.kommune, gnr: m.gnr, bnr: m.bnr, fnr: m.fnr || 0, snr: m.snr || 0 }, parts: chosen };
+  if (existing) data.areas[data.areas.indexOf(existing)] = area; else data.areas.push(area);
+  commit();
+  fitRings(chosen.map(p => p.outer));
+  toast(`<b>${esc(area.name)}</b> ${existing ? 'oppdatert' : 'lagt til'} · ${esc(areaSub(area))}`, 6000);
+}
+$('#aAdd').onclick = () => addPropertyDialog();
+$('#drawAddProp').onclick = () => addPropertyDialog();
+$('#zone').onclick = () => { if (!data.areas.length) openSheet('list'); };
 
 /* ---------- Paneler ---------- */
 let activePanel = null;
@@ -668,13 +897,26 @@ function renderTeam() {
   $('#teamList').innerHTML = rows.join('');
   $$('#teamList [data-peer]').forEach(b => b.onclick = () => { const p = peers[b.dataset.peer]; if (p) { map.setView([p.lat, p.lng], 17); follow = false; updateFollowBtn(); closeSheet(); } });
 }
+function areaSub(a) {
+  const own = a.parts.filter(p => !p.sameie), sam = a.parts.filter(p => p.sameie);
+  const bits = [];
+  if (own.length) bits.push(`${own.length} ${own.length === 1 ? 'teig' : 'teiger'} · ${Geo.fmtArea(own.reduce((s, p) => s + partArea(p), 0))}`);
+  if (sam.length) bits.push(`jordsameie ${Geo.fmtArea(sam.reduce((s, p) => s + partArea(p), 0))}`);
+  const holes = a.parts.reduce((s, p) => s + (p.holes || []).length, 0);
+  if (holes) bits.push(`${holes} ${holes === 1 ? 'enklave' : 'enklaver'}`);
+  const mt = a.mat ? `${a.mat.kommune || a.mat.knr} ${matTxt(a.mat)}` : '';
+  if (mt && mt !== a.name) bits.push(mt);
+  else if (!mt) bits.push({ import: 'importert', tegnet: 'tegnet' }[a.src] || 'Kartverket');
+  return bits.join(' · ');
+}
 function renderFeatList() {
+  $('#areaList').innerHTML = data.areas.length ? data.areas.map(a => featRow('#e5372b', a.name, areaSub(a), 'a', a.id)).join('')
+    : '<li class="empty">Ingen eiendom lagt inn ennå. Legg til med gårds- og bruksnummer, eller velg på kartet.</li>';
   const rows = [];
-  data.boundaries.forEach((r, i) => rows.push(featRow('#e5372b', 'Eiendomsgrense' + (data.boundaries.length > 1 ? ' ' + (i + 1) : ''), Geo.fmtArea(Geo.ringArea(r)) + ' · ' + r.length + ' punkter', 'b', i)));
   data.trails.forEach(t => rows.push(featRow(t.type === 'hjort' ? '#8a4b20' : '#ff7a1a', t.name, TYPE_NAME[t.type] + ' · ' + Geo.fmtDist(Geo.lineLength(t.pts)), 't', t.id)));
   data.posts.forEach(p => rows.push(featRow('#f2c230', p.name, 'Post' + (me ? ' · ' + Geo.fmtDist(Geo.dist([me.lat, me.lng], [p.lat, p.lng])) : ''), 'p', p.id)));
-  $('#featList').innerHTML = rows.length ? rows.join('') : '<li class="empty">Ingenting tegnet ennå. Gå til «Tegn» for å sette grense og stier.</li>';
-  $$('#featList [data-act]').forEach(b => b.onclick = () => featAction(b.dataset.act, b.dataset.k, b.dataset.id));
+  $('#featList').innerHTML = rows.length ? rows.join('') : '<li class="empty">Ingen stier eller poster ennå. Gå til «Tegn» for å legge dem inn.</li>';
+  $$('#areaList [data-act], #featList [data-act]').forEach(b => b.onclick = () => featAction(b.dataset.act, b.dataset.k, b.dataset.id));
 }
 function featRow(color, name, sub, k, id) {
   return `<li><span class="dot" style="background:${color}"></span><span class="grow"><b>${esc(name)}</b><small>${esc(sub)}</small></span><button class="iconbtn" data-act="zoom" data-k="${k}" data-id="${esc(id)}">Vis</button><button class="iconbtn" data-act="del" data-k="${k}" data-id="${esc(id)}" aria-label="Slett">✕</button></li>`;
@@ -708,7 +950,7 @@ $('#cLeave').onclick = async () => {
   const ok = await modal({ title: 'Bytt gruppe?', body: '<p>Posisjonen din fjernes fra gruppa. Grense og stier blir liggende lagret i gruppa.</p>', buttons: [{ label: 'Avbryt', value: false, cls: 'ghost' }, { label: 'Bytt gruppe', value: true, cls: 'danger' }] });
   if (!ok) return;
   if (client && client.connected) client.publish(topicBase + '/pos/' + cfg.id, '', { retain: true });
-  setTimeout(() => { cfg.code = ''; saveCfg(); store.set('data', { boundaries: [], trails: [], posts: [], updated: 0 }); location.reload(); }, 600);
+  setTimeout(() => { cfg.code = ''; saveCfg(); store.set('data', emptyData()); location.reload(); }, 600);
 };
 $('#cBrokerSave').onclick = () => { cfg.broker = $('#cBroker').value.trim(); saveCfg(); connect(); toast('Kobler til ' + esc(cfg.broker || DEFAULT_BROKER)); };
 
@@ -722,7 +964,7 @@ async function start() {
   $('#setup').hidden = true;
   await initCrypto(cfg.code);
   renderFeatures();
-  if (data.boundaries.length || data.trails.length) fitProperty();
+  if (data.areas.length || data.trails.length) fitProperty();
   follow = true; updateFollowBtn();
   startGPS(); connect();
   if (cfg.wake) wake(true);
@@ -732,7 +974,7 @@ const joinMatch = location.hash.match(/^#join=(.+)$/);
 if (joinMatch) {
   const code = decodeURIComponent(joinMatch[1]);
   history.replaceState(null, '', location.pathname);
-  if (code !== cfg.code) { cfg.code = ''; $('#sCode').value = code; data = { boundaries: [], trails: [], posts: [], updated: 0 }; store.set('data', data); }
+  if (code !== cfg.code) { cfg.code = ''; $('#sCode').value = code; data = emptyData(); store.set('data', data); }
 }
 if (!cfg.code || !cfg.name) {
   $('#setup').hidden = false;
