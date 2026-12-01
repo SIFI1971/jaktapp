@@ -10,7 +10,7 @@
 
 Begge ser hverandre på samme kart og deler eiendommer, stier og meldinger.
 
-**Funksjoner:** live posisjon på Kartverkets kart (topo, gråtone, flyfoto) · eiendommer hentet fra Kartverket med gårds- og bruksnummer eller ved å trykke på kartet · grensevarsel når du nærmer deg / går ut, med retning tilbake · varsel i enklaver (annen eiendom inne i jaktområdet) · varsel når kompisen går ut · hjortestier (brun stiplet) og jaktstier (orange), tegnet eller tatt opp mens du går · poster/tårn · hurtigmeldinger med posisjon («Hjort sett», «Skudd løsnet», «Trenger hjelp!» …) · import av GeoJSON/KML/GPX · kart lagret rundt eiendommene for bruk uten dekning · alt kryptert med gruppekoden (AES-256-GCM).
+**Funksjoner:** live posisjon på Kartverkets kart (topo, gråtone, flyfoto) · eiendommer hentet fra Kartverket med gårds- og bruksnummer eller ved å trykke på kartet · grensevarsel når du nærmer deg / går ut, med retning tilbake · varsel i enklaver (annen eiendom inne i jaktområdet) · varsel når kompisen går ut · hjortestier (brun stiplet) og jaktstier (orange), tegnet eller tatt opp mens du går · poster/tårn · avstandsmåling fra deg, en post eller kompisen, med ringer på 50–200 m · hurtigmeldinger med posisjon («Hjort sett», «Skudd løsnet», «Trenger hjelp!» …) · import av GeoJSON/KML/GPX · kart lagret rundt eiendommene for bruk uten dekning · alt kryptert med gruppekoden (AES-256-GCM).
 
 ## Legge inn jaktområdet
 
@@ -23,6 +23,18 @@ Jaktområdet er en liste med eiendommer. Det holder at én i laget legger dem in
 5. Fjern en eiendom med **✕** i listen. Den forsvinner da hos alle i laget
 
 Grensene kommer fra Kartverket (matrikkelen) og blir forenklet med høyst 0,5–3 meter. Kartverket merker hvor sikre grensene er, og usikre (røde) grenser kan avvike fra den virkelige grensen. Du kan fortsatt tegne en egen grense under **Tegn → Egen grense**, eller importere en fil.
+
+## Måle avstand
+
+Trykk på linjalen øverst til høyre over kartknappene.
+
+- Er du synlig på kartet, måles det fra deg. Trykk der du vil vite avstanden til, f.eks. kanten av et jorde. Avstand og retning vises nederst og oppdateres når du flytter deg
+- Ringene viser 50, 100, 150 og 200 m fra startpunktet
+- Trykk på en post eller på kompisen for å måle fra eller til dem. Måler du til kompisen, følger punktet ham når han går
+- Trykk flere punkter for å måle en rute langs terrenget
+- **Fra meg** gjør posisjonen din til startpunkt, **Angre** fjerner siste punkt og **Ferdig** lukker målingen
+
+Avstanden er målt i kartet (vannrett), og avstand fra deg er ikke mer nøyaktig enn GPS-en. Unøyaktigheten vises når den er over 10 m.
 
 ## Legge den på GitHub (én gang)
 

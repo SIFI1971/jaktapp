@@ -57,6 +57,7 @@
 
 <!-- Kartknapper -->
 <div class="fabs">
+  <button class="fab" id="btnMeasure" aria-label="Mål avstand" title="Mål avstand"><svg><use href="#ico-ruler"/></svg></button>
   <button class="fab" id="btnLayers" aria-label="Kartlag"><svg><use href="#ico-layers"/></svg></button>
   <button class="fab" id="btnFit" aria-label="Vis hele eiendommen"><svg><use href="#ico-fit"/></svg></button>
   <button class="fab" id="btnLocate" aria-label="Følg meg"><svg><use href="#ico-locate"/></svg></button>
@@ -81,6 +82,18 @@
   <div class="drawbtns">
     <button class="btn ghost" id="rCancel">Forkast</button>
     <button class="btn primary" id="rDone">Lagre sti</button>
+  </div>
+</div>
+
+<!-- Avstandsmåling -->
+<div id="measureBar" class="drawbar measure" hidden>
+  <div class="mhead"><span class="drawtitle">Mål avstand</span><span id="msDist" class="mdist">–</span></div>
+  <div id="msInfo" class="drawhelp">Trykk på kartet for å sette startpunkt</div>
+  <div class="drawbtns">
+    <button class="btn ghost" id="msUndo">Angre</button>
+    <button class="btn ghost" id="msMe">Fra meg</button>
+    <button class="btn ghost" id="msClear">Nullstill</button>
+    <button class="btn primary" id="msDone">Ferdig</button>
   </div>
 </div>
 
@@ -182,7 +195,7 @@
       <p class="muted small">Tom = standard offentlig server. Data er kryptert med gruppekoden før den sendes. Kan byttes til egen Mosquitto med WebSockets.</p>
       <button class="btn ghost" id="cBrokerSave">Bruk server</button>
     </details>
-    <p class="muted small ver">Jakt v1.2</p>
+    <p class="muted small ver">Jakt v1.3</p>
   </div>
 </div>
 
@@ -216,6 +229,7 @@
   <symbol id="ico-layers" viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5-10-5zm-10 9 10 5 10-5M2 16l10 5 10-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
   <symbol id="ico-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M8 15l3-5 2 3 1.5-2 2 4z" fill="currentColor"/></symbol>
   <symbol id="ico-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="ico-ruler" viewBox="0 0 24 24"><path d="M2.5 16.5 16.5 2.5l5 5-14 14z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M6.5 12.5l2 2M9.5 9.5l3 3M12.5 6.5l2 2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="ico-team" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="17" cy="9" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M17 14c2.4 0 4 1.4 4.5 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="ico-msg" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
   <symbol id="ico-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="2"/></symbol>

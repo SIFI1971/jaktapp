@@ -1,5 +1,5 @@
 /* Service worker: appen og lagrede kartbiter virker uten dekning */
-const SHELL = 'jakt-shell-v3';
+const SHELL = 'jakt-shell-v4';
 const TILES = 'jakt-tiles';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'manifest.webmanifest',
   'lib/leaflet.js', 'lib/leaflet.css', 'lib/mqtt.min.js', 'lib/capacitor.js', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png'];

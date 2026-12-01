@@ -202,7 +202,7 @@ const trailStyle = t => t.type === 'hjort'
 
 function renderFeatures() {
   featLayer.clearLayers();
-  const interactive = !editor && !picking;
+  const interactive = !editor && !picking && !measure;
   data.areas.forEach(a => a.parts.forEach(p => {
     // Jordsameie stiplet, egne teiger heltrukket. Enklaver blir hull med grå fyll.
     L.polygon([p.outer, ...(p.holes || [])], { color: '#e5372b', weight: p.sameie ? 3 : 4, dashArray: p.sameie ? '10 7' : null, fill: true, fillOpacity: p.sameie ? 0.03 : 0.06, interactive })
@@ -291,11 +291,14 @@ function onPosition(pos) {
   const ll = [me.lat, me.lng];
   if (!meMarker) {
     meAcc = L.circle(ll, { radius: me.acc, color: cfg.color, weight: 1, fillOpacity: .12, interactive: false }).addTo(map);
-    meMarker = L.marker(ll, { icon: hunterIcon(cfg.color, cfg.name), zIndexOffset: 1000 }).bindTooltip('Meg', { permanent: true, direction: 'top', offset: [0, -12], className: 'hunter-label' }).addTo(map);
+    meMarker = L.marker(ll, { icon: hunterIcon(cfg.color, cfg.name), zIndexOffset: 1000 }).bindTooltip('Meg', { permanent: true, direction: 'top', offset: [0, -12], className: 'hunter-label' })
+      .on('click', () => { if (measure && me) addMeasurePoint(null, mePoint()); })
+      .addTo(map);
     map.setView(ll, Math.max(map.getZoom(), 16));
   } else {
     meMarker.setLatLng(ll); meAcc.setLatLng(ll).setRadius(me.acc);
   }
+  moveMeasureRef('me', ll);
   if (follow) map.panTo(ll, { animate: true });
   if (rec && me.acc <= 35) {
     const lastP = rec.pts[rec.pts.length - 1];
@@ -416,7 +419,11 @@ function upsertPeer(p) {
   } else {
     p.marker = L.marker(ll, { icon: hunterIcon(p.color, p.name, cls), zIndexOffset: 500 })
       .bindTooltip(esc(p.name), { permanent: true, direction: 'top', offset: [0, -12], className: 'hunter-label' })
-      .on('click', ev => { map.setView(ev.target.getLatLng(), Math.max(map.getZoom(), 16)); follow = false; updateFollowBtn(); })
+      .on('click', ev => {
+        const q = peers[p.id];
+        if (measure && q) return addMeasurePoint(null, peerPoint(q));
+        map.setView(ev.target.getLatLng(), Math.max(map.getZoom(), 16)); follow = false; updateFollowBtn();
+      })
       .addTo(peerLayer);
   }
   if (old) p.marker = p.marker || old.marker;
@@ -427,6 +434,7 @@ function upsertPeer(p) {
   }
   if (!old && !stale) toast(`<b>${esc(p.name)}</b> er med på kartet`);
   peers[p.id] = p;
+  moveMeasureRef('peer:' + p.id, ll);
   if (!$('#sheet').hidden && activePanel === 'team') renderTeam();
 }
 function removePeer(id) {
@@ -524,6 +532,7 @@ function renderMsgLog() {
 /* ---------- Tegning ---------- */
 let editor = null, picking = false;
 function startDraw(mode) {
+  if (measure) endMeasure();
   closeSheet();
   editor = { mode, pts: [], shape: null, verts: L.layerGroup().addTo(map) };
   renderFeatures(); // gjør eksisterende ikke-klikkbare
@@ -554,7 +563,7 @@ async function addEditorPoint(ll) {
 }
 map.on('click', e => {
   const ll = [e.latlng.lat, e.latlng.lng];
-  if (picking) pickAt(ll); else if (editor) addEditorPoint(ll);
+  if (measure) addMeasurePoint(ll); else if (picking) pickAt(ll); else if (editor) addEditorPoint(ll);
 });
 $('#dUndo').onclick = () => { if (editor) { editor.pts.pop(); redrawEditor(); } };
 $('#dHere').onclick = () => { if (!me) return toast('Venter på GPS …'); if (picking) pickAt([me.lat, me.lng]); else addEditorPoint([me.lat, me.lng]); };
@@ -589,6 +598,7 @@ function endDraw() {
 /* ---------- Opptak mens man går ---------- */
 let rec = null;
 function startRec(type) {
+  if (measure) endMeasure();
   closeSheet();
   if (!me) toast('Venter på GPS – opptaket starter når posisjonen er klar');
   rec = { type, pts: me ? [[me.lat, me.lng]] : [], line: null };
@@ -615,6 +625,124 @@ $('#rDone').onclick = async () => {
     if (r) { data.trails.push({ id: uid(), type, name: r.name, pts, by: cfg.name }); commit(); }
   }
 };
+
+/* ---------- Avstandsmåling ----------
+   Punkt: { ll:[lat,lng], ref:'me'|'peer:<id>'|null, name, snap }. Punkter festet til deg eller en kompis
+   følger posisjonen, så avstanden oppdateres mens dere går. */
+const RINGS = [50, 100, 150, 200];
+const M_PER_DEG = 6371000 * Math.PI / 180; // samme jordradius som Leaflet og Geo
+const measureLayer = L.layerGroup();
+let measure = null;
+const mePoint = () => ({ ll: [me.lat, me.lng], ref: 'me', name: 'deg', snap: true });
+const peerPoint = p => ({ ll: [p.lat, p.lng], ref: 'peer:' + p.id, name: p.name, snap: true });
+const mIcon = html => L.divIcon({ className: '', html, iconSize: [0, 0] });
+
+function startMeasure() {
+  if (measure) return endMeasure();
+  if (editor) endDraw();
+  if (picking) endPick();
+  closeSheet(); $('#layerMenu').hidden = true;
+  measure = { pts: [] };
+  // Er du synlig på kartet, måles det fra deg
+  if (me && map.getBounds().contains([me.lat, me.lng])) measure.pts.push(mePoint());
+  measureLayer.addTo(map);
+  map.doubleClickZoom.disable(); // dobbelttrykk skal ikke gi to punkter og zoom
+  $('#measureBar').hidden = false; $('#recBar').hidden = true; $('#tabbar').style.visibility = 'hidden';
+  $('#btnMeasure').classList.add('active');
+  follow = false; updateFollowBtn();
+  renderFeatures(); // stier og eiendommer tar ikke imot trykk mens man måler
+  renderMeasure();
+}
+function endMeasure() {
+  measure = null;
+  measureLayer.clearLayers(); measureLayer.remove();
+  map.doubleClickZoom.enable();
+  $('#measureBar').hidden = true; $('#btnMeasure').classList.remove('active');
+  if (rec) $('#recBar').hidden = false; else $('#tabbar').style.visibility = '';
+  renderFeatures();
+}
+// Trykk nær deg, en kompis eller en post fester punktet dit
+function snapPoint(ll) {
+  const at = map.latLngToContainerPoint(ll), cands = [];
+  if (me) cands.push(mePoint());
+  Object.values(peers).forEach(p => cands.push(peerPoint(p)));
+  data.posts.forEach(p => cands.push({ ll: [p.lat, p.lng], ref: null, name: p.name || 'posten', snap: true }));
+  let best = null, bd = 24;
+  cands.forEach(c => { const d = at.distanceTo(map.latLngToContainerPoint(c.ll)); if (d < bd) { bd = d; best = c; } });
+  return best;
+}
+function addMeasurePoint(ll, p) {
+  if (!measure) return;
+  p = p || snapPoint(ll) || { ll, ref: null, name: '' };
+  const last = measure.pts[measure.pts.length - 1];
+  if (last && (p.ref ? last.ref === p.ref : map.latLngToContainerPoint(last.ll).distanceTo(map.latLngToContainerPoint(p.ll)) < 8)) return;
+  measure.pts.push(p);
+  renderMeasure();
+}
+function moveMeasureRef(ref, ll) {
+  if (!measure || !measure.pts.some(p => p.ref === ref)) return;
+  measure.pts.forEach(p => { if (p.ref === ref) p.ll = ll; });
+  renderMeasure();
+}
+function renderMeasure() {
+  if (!measure) return;
+  measureLayer.clearLayers();
+  const pts = measure.pts, lls = pts.map(p => p.ll), n = pts.length;
+  if (n) drawRings(lls[0]);
+  if (n > 1) {
+    L.polyline(lls, { color: '#fff', weight: 7, opacity: .9, interactive: false }).addTo(measureLayer);
+    L.polyline(lls, { color: '#111', weight: 3, dashArray: '10 8', interactive: false }).addTo(measureLayer);
+  }
+  let sum = 0;
+  const right = map.getSize().x - 110;
+  pts.forEach((p, i) => {
+    if (i) sum += Geo.dist(lls[i - 1], lls[i]);
+    if (!p.snap) L.marker(p.ll, { icon: L.divIcon({ className: '', html: '<div class="mvertex"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }), interactive: false, keyboard: false }).addTo(measureLayer);
+    // Avstanden står til høyre for punktet, eller til venstre når punktet er nær høyre kant
+    const side = map.latLngToContainerPoint(p.ll).x > right ? ' left' : '';
+    if (i) L.marker(p.ll, { icon: mIcon(`<span class="mlabel${side}">${Geo.fmtDist(sum)}</span>`), interactive: false, keyboard: false, zIndexOffset: 2000 }).addTo(measureLayer);
+  });
+  const first = pts[0], last = pts[n - 1];
+  let big = '–', info;
+  if (!n) info = 'Trykk på kartet for å sette startpunkt';
+  else if (n === 1) info = first.ref === 'me' ? 'Måler fra deg. Trykk der du vil vite avstanden til.' : first.name ? `Fra ${first.name}. Trykk på neste punkt.` : 'Startpunkt satt. Trykk på neste punkt.';
+  else {
+    const brg = Geo.bearing(lls[0], lls[n - 1]), dir = `${Geo.compass(brg)} (${Math.round(brg) % 360}°)`;
+    big = Geo.fmtDist(sum);
+    info = n === 2 ? `${dir} fra ${first.name || 'startpunktet'}${last.name ? ' til ' + last.name : ''}`
+      : `${n - 1} strekk · luftlinje ${Geo.fmtDist(Geo.dist(lls[0], lls[n - 1]))} ${dir}`;
+  }
+  if (n && me && me.acc > 10 && pts.some(p => p.ref === 'me')) info += ` · GPS ±${me.acc} m`;
+  $('#msDist').textContent = big; $('#msInfo').textContent = info;
+  $('#msUndo').disabled = $('#msClear').disabled = !n;
+}
+// Ringer på 50–200 m rundt startpunktet. Tallene står i sør (navnene til jegerne står i nord)
+// og skjules når ringene ligger for tett.
+function drawRings(c) {
+  const at = map.latLngToContainerPoint(c);
+  const gap = at.distanceTo(map.latLngToContainerPoint([c[0] + 50 / M_PER_DEG, c[1]]));
+  if (gap < 10) return;
+  RINGS.forEach(r => {
+    L.circle(c, { radius: r, color: '#000', weight: 4, opacity: .3, fill: false, interactive: false }).addTo(measureLayer);
+    L.circle(c, { radius: r, color: '#fff', weight: 2, opacity: .95, dashArray: '6 7', fill: false, interactive: false }).addTo(measureLayer);
+    if (gap >= 26) L.marker([c[0] - r / M_PER_DEG, c[1]], { icon: mIcon(`<span class="mring-label">${r} m</span>`), interactive: false, keyboard: false }).addTo(measureLayer);
+  });
+}
+$('#btnMeasure').onclick = startMeasure;
+$('#msUndo').onclick = () => { if (measure && measure.pts.length) { measure.pts.pop(); renderMeasure(); } };
+$('#msClear').onclick = () => { if (measure) { measure.pts = []; renderMeasure(); } };
+$('#msMe').onclick = () => {
+  if (!measure) return;
+  if (!me) return toast('Venter på GPS …');
+  measure.pts = [mePoint(), ...measure.pts.filter(p => p.ref !== 'me')];
+  renderMeasure();
+  const lls = measure.pts.map(p => p.ll);
+  if (lls.length > 1) map.fitBounds(L.latLngBounds(lls), { paddingTopLeft: [40, 80], paddingBottomRight: [70, 200], maxZoom: 17 });
+  else map.panTo(lls[0]);
+};
+$('#msDone').onclick = endMeasure;
+map.on('moveend', () => { if (measure) renderMeasure(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && measure && $('#modal').hidden) endMeasure(); });
 
 /* ---------- Skjerm på ---------- */
 let wakeLock = null;
@@ -775,6 +903,7 @@ async function addPropertyDialog(pre = {}) {
 
 // Velg på kartet: slå opp eiendommen der man trykker (eller der man står)
 function startPick() {
+  if (measure) endMeasure();
   closeSheet(); picking = true;
   $('#drawTitle').textContent = 'Velg eiendom';
   $('#drawHelp').textContent = 'Trykk inne på eiendommen i kartet, eller bruk posisjonen din';

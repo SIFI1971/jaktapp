@@ -113,6 +113,20 @@ label.check input{width:22px;height:22px;accent-color:var(--blaze)}
 .rec .drawbtns{grid-template-columns:repeat(2,minmax(0,1fr))}
 .recdot{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--red);animation:blink 1s infinite;vertical-align:middle}
 @keyframes blink{50%{opacity:.25}}
+.drawbtns .btn:disabled{opacity:.4;cursor:default}
+
+/* Avstandsmåling */
+.mhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.mdist{font-size:28px;line-height:1.1;font-weight:800;color:var(--blaze);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mvertex{width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid #111;box-shadow:0 1px 4px #0009}
+.mlabel{display:inline-block;transform:translate(12px,-50%);background:rgba(15,24,16,.92);color:#fff;font-weight:800;font-size:14px;padding:2px 8px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 4px #0008}
+.mlabel.left{transform:translate(calc(-100% - 12px),-50%)}
+/* Kartknappene flyttes over linjen nederst når man tegner, tar opp eller måler */
+@media(max-width:759px){
+  body:has(.drawbar:not([hidden])) .fabs{bottom:calc(216px + var(--sab))}
+  body:has(.drawbar:not([hidden])) .layermenu{bottom:calc(336px + var(--sab))}
+}
+.mring-label{display:inline-block;transform:translate(-50%,-50%);background:rgba(15,24,16,.8);color:#fff;font-weight:700;font-size:11px;padding:0 5px;border-radius:6px;white-space:nowrap}
 
 .layermenu{position:fixed;z-index:1000;right:68px;bottom:calc(206px + var(--sab));background:var(--forest);border-radius:14px;overflow:hidden;box-shadow:0 4px 20px #0008;display:grid}
 .layermenu button{min-height:48px;padding:0 18px;border:0;background:none;text-align:left;cursor:pointer;border-bottom:1px solid var(--line)}
